@@ -51,7 +51,7 @@ export function SettingsPanel() {
     <div className="flex flex-col h-full">
       {/* Header */}
       <div className="h-14 flex items-center justify-between px-6 border-b border-gray-200 bg-white shrink-0">
-        <h2 className="font-semibold text-gray-800">Settings</h2>
+        <h2 className="font-semibold text-gray-800">设置</h2>
         <button
           onClick={handleSave}
           disabled={saving}
@@ -226,13 +226,13 @@ export function SettingsPanel() {
           {/* Generation */}
           <fieldset className="space-y-4">
             <legend className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
-              Generation
+              生成配置
             </legend>
 
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-gray-600 mb-1">
-                  Temperature
+                  温度
                 </label>
                 <input
                   type="number"

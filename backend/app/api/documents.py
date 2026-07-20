@@ -1,6 +1,7 @@
 import os
 import uuid
 import asyncio
+import logging
 from typing import Optional
 from datetime import datetime
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, BackgroundTasks
@@ -10,6 +11,8 @@ from app.models.document import DocumentInfo, DocumentUploadResponse
 from app.core.document_loader import load_and_chunk_file, get_supported_extensions
 from app.core.vector_store import add_documents, get_document_list, delete_document_chunks
 from app.core.document_summarizer import generate_document_summary
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -61,9 +64,7 @@ async def _process_document(
             "filename": filename,
             "error": str(e),
         }
-        # Clean up file on error
-        if os.path.exists(file_path):
-            os.remove(file_path)
+        # Keep file on disk so the frontend can still list it
 
 
 class ImportDirRequest(BaseModel):
@@ -132,7 +133,7 @@ async def import_from_directory(
                 chunk_count = add_documents(settings, chunks)
                 total_chunks += chunk_count
             except Exception as e:
-                pass  # Individual file errors are logged but don't stop the batch
+                logger.exception("Failed to process imported file %s", dest_path)
 
         _task_store[task_id] = {
             "status": "completed",
@@ -200,9 +201,13 @@ async def upload_document(
         task_id = uuid.uuid4().hex[:12]
         _task_store[task_id] = {"status": "pending", "progress": 0, "filename": file.filename}
 
-        background_tasks.add_task(
-            _process_document, file_path, file.filename, settings, task_id
-        )
+        if background_tasks is not None:
+            background_tasks.add_task(
+                _process_document, file_path, file.filename, settings, task_id
+            )
+        else:
+            # No background tasks available — run inline in a fire-and-forget manner
+            asyncio.create_task(_process_document(file_path, file.filename, settings, task_id))
 
         return {
             "success": True,
@@ -240,43 +245,89 @@ async def upload_document(
 
 @router.get("")
 async def list_documents(settings: Settings = Depends(get_settings)):
-    """List all ingested documents."""
+    """List all ingested documents.
+
+    Uses both Chroma vector store AND filesystem scan as data sources.
+    This ensures documents are visible even if Chroma processing hasn't
+    completed yet (or failed after saving the file).
+    """
     docs = get_document_list(settings)
 
     doc_dir = settings.documents_dir
     result = []
-    orphan_sources = []  # Track orphaned vector records
+    seen_filenames: set[str] = set()  # Track filenames already matched from Chroma
+
+    # ── Pass 1: Match Chroma records with disk files ──
+    orphan_sources: list[str] = []
+    if os.path.exists(doc_dir):
+        disk_files = os.listdir(doc_dir)
+    else:
+        disk_files = []
 
     for doc in docs:
         filename = doc["filename"]
         file_path = None
         file_size = 0
         doc_id = None
-        if os.path.exists(doc_dir):
-            for f in os.listdir(doc_dir):
-                if f.endswith(f"_{filename}"):
-                    file_path = os.path.join(doc_dir, f)
-                    file_size = os.path.getsize(file_path)
-                    doc_id = f
-                    break
 
-        # Skip orphaned records (vector data without a disk file)
+        # Try to find the disk file by matching suffix: {uuid8}_{filename}
+        for f in disk_files:
+            # filename convention: {uuid8}_{original_filename}
+            # The original filename is the part after the first 9 chars (8 hex + '_')
+            if len(f) > 9 and f[8] == '_' and f[9:] == filename:
+                file_path = os.path.join(doc_dir, f)
+                file_size = os.path.getsize(file_path)
+                doc_id = f
+                break
+            # Fallback: legacy suffix matching
+            elif f.endswith(f"_{filename}"):
+                file_path = os.path.join(doc_dir, f)
+                file_size = os.path.getsize(file_path)
+                doc_id = f
+                break
+
         if file_path is None:
             orphan_sources.append(filename)
             continue
 
+        seen_filenames.add(filename)
         result.append(DocumentInfo(
             id=doc_id or filename,
             filename=filename,
             file_type=os.path.splitext(filename)[1].lower(),
             size_bytes=file_size,
             chunk_count=doc.get("chunk_count", 0),
-            uploaded_at=datetime.fromtimestamp(
-                os.path.getmtime(file_path) if file_path else 0
-            ),
+            uploaded_at=datetime.fromtimestamp(os.path.getmtime(file_path)),
         ))
 
-    # Clean up orphaned vector records
+    # ── Pass 2: Add disk files not yet in Chroma ──
+    for f in disk_files:
+        # Parse filename: {uuid8}_{original_filename}
+        if len(f) > 9 and f[8] == '_':
+            original_name = f[9:]
+        else:
+            original_name = f  # Legacy file, use as-is
+
+        if original_name in seen_filenames:
+            continue
+
+        file_path = os.path.join(doc_dir, f)
+        try:
+            file_size = os.path.getsize(file_path)
+        except OSError:
+            continue
+
+        result.append(DocumentInfo(
+            id=f,
+            filename=original_name,
+            file_type=os.path.splitext(original_name)[1].lower(),
+            size_bytes=file_size,
+            chunk_count=0,  # Not yet processed by Chroma
+            uploaded_at=datetime.fromtimestamp(os.path.getmtime(file_path)),
+        ))
+        seen_filenames.add(original_name)
+
+    # ── Clean up orphaned vector records (Chroma entry with no disk file) ──
     for source in orphan_sources:
         delete_document_chunks(settings, source)
 

@@ -44,7 +44,7 @@ export function ChatInput({ onSend, onStop, isStreaming }: Props) {
           value={input}
           onChange={handleInput}
           onKeyDown={handleKeyDown}
-          placeholder="Ask a question about your documents... (Shift+Enter for new line)"
+          placeholder="向你的文档提问... (Shift+Enter 换行)"
           rows={1}
           disabled={isStreaming}
           className="flex-1 resize-none rounded-xl border border-gray-300 px-4 py-3 text-sm

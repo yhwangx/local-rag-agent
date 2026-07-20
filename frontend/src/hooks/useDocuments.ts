@@ -1,27 +1,52 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import type { DocumentInfo } from '../types';
 import { listDocuments, deleteDocument as apiDelete, uploadDocument, getImportTaskStatus } from '../api/client';
+
+const POLL_INTERVAL_MS = 5000; // Auto-refresh every 5 seconds
 
 export function useDocuments() {
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const refresh = useCallback(async () => {
+    // Avoid overlapping requests
+    if (loadingRef.current) return;
+    loadingRef.current = true;
     setLoading(true);
     setError(null);
     try {
       const data = await listDocuments();
-      setDocuments(data.documents);
+      if (mountedRef.current) {
+        setDocuments(data.documents);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载文档失败');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : '加载文档失败');
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
+      loadingRef.current = false;
     }
   }, []);
 
+  // Initial load + periodic auto-refresh
   useEffect(() => {
+    mountedRef.current = true;
     refresh();
+
+    const interval = setInterval(() => {
+      refresh();
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      mountedRef.current = false;
+      clearInterval(interval);
+    };
   }, [refresh]);
 
   const upload = useCallback(

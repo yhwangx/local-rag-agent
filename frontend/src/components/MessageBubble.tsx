@@ -46,7 +46,7 @@ export function MessageBubble({ message, isStreaming }: Props) {
                   key={i}
                   className="text-xs bg-gray-100 rounded p-2 text-gray-600"
                 >
-                  <span className="font-medium">{s.source}</span> — Chunk #{s.chunk_index}
+                  <span className="font-medium">{s.source}</span> — 第 {s.chunk_index} 块
                   <p className="mt-0.5 text-gray-400 line-clamp-2">
                     {s.content_preview}
                   </p>

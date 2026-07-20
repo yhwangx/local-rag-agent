@@ -156,9 +156,11 @@ export function DocumentPanel() {
           type="file"
           className="hidden"
           accept=".pdf,.txt,.md,.csv,.docx,.pptx,.epub,.html,.htm"
+          onClick={(e) => e.stopPropagation()}
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) handleFile(file);
+            e.currentTarget.value = '';
           }}
         />
         {uploading ? (
@@ -204,7 +206,7 @@ export function DocumentPanel() {
                 type="text"
                 value={dirPath}
                 onChange={(e) => setDirPath(e.target.value)}
-                placeholder="D:\my_documents  or  /home/user/docs"
+                placeholder="例如 D:\my_documents 或 /home/user/docs"
                 className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg
                            focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
                 onKeyDown={(e) => { if (e.key === 'Enter') handleImportDir(); }}
