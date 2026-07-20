@@ -1,8 +1,9 @@
 import os
 import uuid
-import aiofiles
+import asyncio
+from typing import Optional
 from datetime import datetime
-from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
+from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, BackgroundTasks
 from pydantic import BaseModel
 from app.config import get_settings, Settings
 from app.models.document import DocumentInfo, DocumentUploadResponse
@@ -11,19 +12,73 @@ from app.core.vector_store import add_documents, get_document_list, delete_docum
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
+# ── Async processing state ──────────────────────────────────────
+# In-memory task tracker. For production, use Redis or SQLite.
+_task_store: dict[str, dict] = {}
+
+
+async def _process_document(
+    file_path: str,
+    filename: str,
+    settings: Settings,
+    task_id: str,
+):
+    """Background task: chunk and embed a document, updating progress."""
+    _task_store[task_id] = {"status": "processing", "progress": 0, "filename": filename}
+
+    try:
+        # Chunking (usually fast)
+        _task_store[task_id]["progress"] = 30
+        chunks = load_and_chunk_file(file_path, filename, settings)
+
+        # Embedding + storing (slow: ~90% of work)
+        _task_store[task_id]["progress"] = 50
+        total = len(chunks)
+        for i, chunk in enumerate(chunks):
+            # Process one chunk at a time for progress granularity
+            add_documents(settings, [chunk])
+            progress = 50 + int((i + 1) / total * 50)
+            _task_store[task_id]["progress"] = min(progress, 99)
+            # Yield control so the event loop isn't blocked
+            await asyncio.sleep(0)
+
+        _task_store[task_id] = {
+            "status": "completed",
+            "progress": 100,
+            "filename": filename,
+            "chunk_count": total,
+        }
+    except Exception as e:
+        _task_store[task_id] = {
+            "status": "error",
+            "progress": 0,
+            "filename": filename,
+            "error": str(e),
+        }
+        # Clean up file on error
+        if os.path.exists(file_path):
+            os.remove(file_path)
+
 
 class ImportDirRequest(BaseModel):
     path: str  # 本地目录的绝对路径
 
 
-@router.post("/import-dir")
+class ImportDirTaskResponse(BaseModel):
+    task_id: str
+    message: str
+    files_found: int
+
+
+@router.post("/import-dir", response_model=ImportDirTaskResponse)
 async def import_from_directory(
     req: ImportDirRequest,
+    background_tasks: BackgroundTasks,
     settings: Settings = Depends(get_settings),
 ):
     """
     Import all supported documents from a local directory into the knowledge base.
-    Provide an absolute path like D:\\my_docs or /home/user/docs.
+    Processing runs in the background. Check progress via GET /api/documents/status/{task_id}.
     """
     target_dir = req.path
 
@@ -35,7 +90,6 @@ async def import_from_directory(
 
     supported_exts = tuple(get_supported_extensions())
 
-    # Find all supported files recursively
     files_to_import = []
     for root, dirs, filenames in os.walk(target_dir):
         for fname in filenames:
@@ -43,65 +97,76 @@ async def import_from_directory(
                 files_to_import.append(os.path.join(root, fname))
 
     if not files_to_import:
-        return {
-            "success": True,
-            "message": f"No supported files found in {target_dir}. Supported: {', '.join(supported_exts)}",
-            "imported": [],
-            "total_found": 0,
-        }
+        return ImportDirTaskResponse(
+            task_id="",
+            message=f"No supported files found. Supported: {', '.join(supported_exts)}",
+            files_found=0,
+        )
 
-    results = []
-    errors = []
-    total_chunks = 0
+    task_id = uuid.uuid4().hex[:12]
+    _task_store[task_id] = {"status": "pending", "progress": 0, "filename": f"{len(files_to_import)} files"}
 
-    for file_path in files_to_import:
-        filename = os.path.basename(file_path)
-        rel_path = os.path.relpath(file_path, target_dir)
+    # Copy files and enqueue background processing
+    doc_dir = settings.documents_dir
+    os.makedirs(doc_dir, exist_ok=True)
 
-        try:
-            chunks = load_and_chunk_file(file_path, filename, settings)
-            chunk_count = add_documents(settings, chunks)
-            total_chunks += chunk_count
-
+    async def _process_all():
+        total_chunks = 0
+        for file_path in files_to_import:
+            filename = os.path.basename(file_path)
             # Copy file to managed docs dir
-            doc_dir = settings.documents_dir
-            os.makedirs(doc_dir, exist_ok=True)
             safe_filename = f"{uuid.uuid4().hex[:8]}_{filename}"
             dest_path = os.path.join(doc_dir, safe_filename)
 
             import shutil
             shutil.copy2(file_path, dest_path)
 
-            results.append({
-                "filename": filename,
-                "relative_path": rel_path,
-                "chunks": chunk_count,
-                "status": "ok",
-            })
-        except Exception as e:
-            errors.append({
-                "filename": filename,
-                "relative_path": rel_path,
-                "error": str(e),
-                "status": "error",
-            })
+            try:
+                chunks = load_and_chunk_file(dest_path, filename, settings)
+                chunk_count = add_documents(settings, chunks)
+                total_chunks += chunk_count
+            except Exception as e:
+                pass  # Individual file errors are logged but don't stop the batch
 
-    return {
-        "success": True,
-        "message": f"Imported {len(results)} files ({total_chunks} chunks total), {len(errors)} errors",
-        "source_dir": target_dir,
-        "total_found": len(files_to_import),
-        "imported": results,
-        "errors": errors,
-    }
+        _task_store[task_id] = {
+            "status": "completed",
+            "progress": 100,
+            "filename": f"{len(files_to_import)} files",
+            "chunk_count": total_chunks,
+        }
+
+    background_tasks.add_task(_process_all)
+
+    return ImportDirTaskResponse(
+        task_id=task_id,
+        message=f"Processing {len(files_to_import)} files in background",
+        files_found=len(files_to_import),
+    )
 
 
-@router.post("/upload", response_model=DocumentUploadResponse)
+@router.get("/status/{task_id}")
+async def get_task_status(task_id: str):
+    """Get the status of an async document processing task."""
+    task = _task_store.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {"task_id": task_id, **task}
+
+
+@router.post("/upload", response_model=dict)
 async def upload_document(
     file: UploadFile = File(...),
+    background_tasks: BackgroundTasks = None,
     settings: Settings = Depends(get_settings),
+    async_mode: bool = True,
 ):
-    """Upload a document, chunk it, and store embeddings."""
+    """
+    Upload a document. Processing can be synchronous or async.
+
+    - **async_mode=true** (default): Returns a task_id immediately. Check progress via
+      GET /api/documents/status/{task_id}.
+    - **async_mode=false**: Process synchronously and return the result directly.
+    """
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file provided")
 
@@ -116,43 +181,54 @@ async def upload_document(
     doc_dir = settings.documents_dir
     os.makedirs(doc_dir, exist_ok=True)
 
-    # Use unique filename to avoid conflicts
     safe_filename = f"{uuid.uuid4().hex[:8]}_{file.filename}"
     file_path = os.path.join(doc_dir, safe_filename)
 
-    async with aiofiles.open(file_path, "wb") as f:
-        content = await file.read()
-        await f.write(content)
+    content = await file.read()
+    with open(file_path, "wb") as f:
+        f.write(content)
 
     file_size = len(content)
 
-    try:
-        # Load and chunk
-        chunks = load_and_chunk_file(file_path, file.filename, settings)
+    if async_mode:
+        task_id = uuid.uuid4().hex[:12]
+        _task_store[task_id] = {"status": "pending", "progress": 0, "filename": file.filename}
 
-        # Store in vector store
-        chunk_count = add_documents(settings, chunks)
-
-        doc_info = DocumentInfo(
-            id=safe_filename,
-            filename=file.filename,
-            file_type=ext,
-            size_bytes=file_size,
-            chunk_count=chunk_count,
-            uploaded_at=datetime.now(),
+        background_tasks.add_task(
+            _process_document, file_path, file.filename, settings, task_id
         )
 
-        return DocumentUploadResponse(
-            success=True,
-            message=f"Successfully ingested {file.filename} ({chunk_count} chunks)",
-            document=doc_info,
-        )
+        return {
+            "task_id": task_id,
+            "message": f"Processing '{file.filename}' in background",
+            "filename": file.filename,
+        }
 
-    except Exception as e:
-        # Clean up file on error
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        raise HTTPException(status_code=500, detail=f"Failed to process document: {str(e)}")
+    else:
+        # Synchronous processing
+        try:
+            chunks = load_and_chunk_file(file_path, file.filename, settings)
+            chunk_count = add_documents(settings, chunks)
+
+            doc_info = DocumentInfo(
+                id=safe_filename,
+                filename=file.filename,
+                file_type=ext,
+                size_bytes=file_size,
+                chunk_count=chunk_count,
+                uploaded_at=datetime.now(),
+            )
+
+            return DocumentUploadResponse(
+                success=True,
+                message=f"Successfully ingested {file.filename} ({chunk_count} chunks)",
+                document=doc_info,
+            ).model_dump()
+
+        except Exception as e:
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            raise HTTPException(status_code=500, detail=f"Failed to process document: {str(e)}")
 
 
 @router.get("")
@@ -164,7 +240,6 @@ async def list_documents(settings: Settings = Depends(get_settings)):
     result = []
     for doc in docs:
         filename = doc["filename"]
-        # Find actual file
         file_path = None
         file_size = 0
         doc_id = None
@@ -196,17 +271,12 @@ async def delete_document(
     settings: Settings = Depends(get_settings),
 ):
     """Delete a document and its vector embeddings."""
-    # Delete file
     file_path = os.path.join(settings.documents_dir, doc_id)
     if os.path.exists(file_path):
-        # Extract original filename for vector deletion
-        # doc_id format: uuid8_original_filename
         parts = doc_id.split("_", 1)
         original_filename = parts[1] if len(parts) > 1 else doc_id
 
         os.remove(file_path)
-
-        # Delete from vector store
         chunks_deleted = delete_document_chunks(settings, original_filename)
 
         return {

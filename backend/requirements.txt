@@ -22,3 +22,5 @@ python-docx==1.1.2
 # Tools
 numexpr==2.10.1
 duckduckgo-search==6.3.0
+rank-bm25==0.2.2
+jieba==0.42.1

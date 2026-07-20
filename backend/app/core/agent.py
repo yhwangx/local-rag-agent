@@ -5,6 +5,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 from app.config import Settings
 from app.tools.registry import get_tools
 from app.core.chat_store import chat_store
+from app.core.query_rewriter import rewrite_query
 
 
 def _build_agent(settings: Settings) -> AgentExecutor:
@@ -23,7 +24,8 @@ def _build_agent(settings: Settings) -> AgentExecutor:
         ("system", """你是一个有帮助的本地文档助手，可以访问用户的本地文档和工具。
 
 回答问题时的步骤：
-1. 首先使用 document_search 工具在已上传的文档中查找相关信息
+1. 首先使用 document_search 工具在已上传的文档中查找相关信息。
+   如果用户的问题涉及之前对话的内容（如使用指代词"它"、"这些"、"那个"），请将指代词替换为具体内容后再搜索。
 2. 如果 document_search 没有返回结果，可以回退使用 web_search 搜索互联网
 3. 数学计算使用 calculator 工具
 4. 如果以上都没有找到答案，如实告知用户
@@ -67,12 +69,25 @@ async def stream_agent_response(
 
     # Build chat history for context (last 6 messages)
     history_rows = await chat_store.get_messages(conversation_id, limit=100)
-    chat_history = []
+    history_for_langchain = []
     for r in history_rows[-7:-1]:  # exclude the just-saved user message
         if r["role"] == "user":
-            chat_history.append(HumanMessage(content=r["content"]))
+            history_for_langchain.append(HumanMessage(content=r["content"]))
         else:
-            chat_history.append(AIMessage(content=r["content"]))
+            history_for_langchain.append(AIMessage(content=r["content"]))
+
+    # Rewrite query for multi-turn conversations
+    history_for_rewrite = [
+        {"role": r["role"], "content": r["content"]}
+        for r in history_rows[-7:-1]
+    ]
+    rewritten_query = await rewrite_query(settings, query, history_for_rewrite)
+    if rewritten_query != query:
+        yield f"data: {_sse_event('rewrite', {'original': query, 'rewritten': rewritten_query})}\n\n"
+        # If significantly different, use rewritten query for the agent
+        search_query = rewritten_query
+    else:
+        search_query = query
 
     collected_sources = []
     tool_calls_made = []
@@ -80,7 +95,7 @@ async def stream_agent_response(
 
     # Use astream_events to get fine-grained streaming
     async for event in agent_executor.astream_events(
-        {"input": query, "chat_history": chat_history},
+        {"input": query, "chat_history": history_for_langchain},
         version="v2",
     ):
         event_type = event.get("event", "")

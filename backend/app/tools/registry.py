@@ -1,17 +1,18 @@
 from langchain_core.tools import BaseTool
 from app.config import Settings
 from app.tools.builtin import calculator
-from app.core.vector_store import get_vector_store
+from app.core.vector_store import hybrid_search, get_vector_store
 
 
 def _create_document_search_tool(settings: Settings) -> BaseTool:
-    """Create a document search tool bound to the current vector store."""
+    """Create a document search tool using hybrid search (vector + BM25)."""
     from langchain_core.tools import tool
 
     @tool
     def document_search(query: str) -> str:
         """
         Search through uploaded local documents for relevant information.
+        Uses hybrid search combining semantic (vector) and keyword (BM25) matching.
         Use this tool to find answers from the user's documents.
 
         Args:
@@ -20,8 +21,7 @@ def _create_document_search_tool(settings: Settings) -> BaseTool:
         Returns:
             Relevant document excerpts with source information.
         """
-        vector_store = get_vector_store(settings)
-        docs = vector_store.similarity_search(query, k=4)
+        docs = hybrid_search(settings, query, k=4)
 
         if not docs:
             return "No relevant documents found."
@@ -29,7 +29,8 @@ def _create_document_search_tool(settings: Settings) -> BaseTool:
         results = []
         for i, doc in enumerate(docs, 1):
             source = doc.metadata.get("source", "unknown")
-            results.append(f"[Document {i}: {source}]\n{doc.page_content}\n")
+            chunk_idx = doc.metadata.get("chunk_index", "?")
+            results.append(f"[Document {i}: {source} (chunk {chunk_idx})]\n{doc.page_content}\n")
 
         return "\n---\n".join(results)
 
@@ -88,7 +89,7 @@ def list_tool_names() -> list[dict]:
     return [
         {
             "name": "document_search",
-            "description": "Search through uploaded local documents for relevant information",
+            "description": "Hybrid search through local documents (semantic + keyword matching)",
         },
         {
             "name": "calculator",
