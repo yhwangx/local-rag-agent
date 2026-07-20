@@ -9,6 +9,7 @@ from app.config import get_settings, Settings
 from app.models.document import DocumentInfo, DocumentUploadResponse
 from app.core.document_loader import load_and_chunk_file, get_supported_extensions
 from app.core.vector_store import add_documents, get_document_list, delete_document_chunks
+from app.core.document_summarizer import generate_document_summary
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -35,18 +36,23 @@ async def _process_document(
         _task_store[task_id]["progress"] = 50
         total = len(chunks)
         for i, chunk in enumerate(chunks):
-            # Process one chunk at a time for progress granularity
             add_documents(settings, [chunk])
-            progress = 50 + int((i + 1) / total * 50)
-            _task_store[task_id]["progress"] = min(progress, 99)
-            # Yield control so the event loop isn't blocked
+            progress = 50 + int((i + 1) / total * 45)
+            _task_store[task_id]["progress"] = min(progress, 95)
             await asyncio.sleep(0)
+
+        # Generate document summary
+        _task_store[task_id]["progress"] = 95
+        first_content = chunks[0].page_content if chunks else ""
+        summary = await generate_document_summary(settings, first_content)
 
         _task_store[task_id] = {
             "status": "completed",
             "progress": 100,
             "filename": filename,
             "chunk_count": total,
+            "summary": summary.get("summary", "") if summary else "",
+            "keywords": summary.get("keywords", "") if summary else "",
         }
     except Exception as e:
         _task_store[task_id] = {

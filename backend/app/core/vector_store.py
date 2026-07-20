@@ -4,6 +4,8 @@ from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from app.config import Settings
 from app.core.embeddings import get_embeddings
+from app.core.kb_manager import get_collection_for_active_kb, get_active_kb
+from app.core.reranker import rerank_documents
 
 
 _vector_store: Chroma | None = None
@@ -13,7 +15,7 @@ _doc_list: list[Document] = []
 
 
 def _get_collection_name() -> str:
-    return "local_rag_documents"
+    return f"kb_{get_active_kb()}"
 
 
 def _get_persist_path(settings: Settings) -> str:
@@ -24,21 +26,13 @@ def _get_persist_path(settings: Settings) -> str:
 
 def get_vector_store(settings: Settings) -> Chroma:
     """
-    Get or create the Chroma vector store singleton.
+    Get the current knowledge base's vector store.
+    Uses the active KB from kb_manager.
     """
     global _vector_store
 
-    if _vector_store is not None:
-        return _vector_store
-
-    embeddings = get_embeddings(settings)
-    persist_path = _get_persist_path(settings)
-
-    _vector_store = Chroma(
-        collection_name=_get_collection_name(),
-        embedding_function=embeddings,
-        persist_directory=persist_path,
-    )
+    vs = get_collection_for_active_kb(settings)
+    _vector_store = vs
 
     # Rebuild in-memory BM25 corpus on load
     _rebuild_corpus()
@@ -119,10 +113,11 @@ def hybrid_search(
     k: int = 4,
     vector_weight: float = 0.5,
     keyword_weight: float = 0.5,
+    use_reranker: bool = True,
 ) -> list[Document]:
     """
     Hybrid search combining vector similarity (MMR) and BM25 keyword retrieval
-    using Reciprocal Rank Fusion (RRF).
+    using Reciprocal Rank Fusion (RRF), with optional cross-encoder re-ranking.
 
     Args:
         settings: Application settings
@@ -130,6 +125,7 @@ def hybrid_search(
         k: Number of final results to return
         vector_weight: Weight for vector search in RRF (default 0.5)
         keyword_weight: Weight for keyword search in RRF (default 0.5)
+        use_reranker: Whether to apply cross-encoder re-ranking (default True)
     """
     vector_store = get_vector_store(settings)
 
@@ -147,10 +143,14 @@ def hybrid_search(
     merged = _rrf_fusion(
         vector_docs,
         keyword_docs,
-        k=k,
+        k=k * 2,  # Fetch more candidates for re-ranking
         vector_weight=vector_weight,
         keyword_weight=keyword_weight,
     )
+
+    # 4. Cross-encoder re-ranking
+    if use_reranker and len(merged) > k:
+        merged = rerank_documents(query, merged, top_k=k)
 
     return merged
 
@@ -199,6 +199,8 @@ def reset_vector_store():
     _vector_store = None
     _doc_corpus = []
     _doc_list = []
+    from app.core.kb_manager import reset_kb_registry
+    reset_kb_registry()
 
 
 def add_documents(settings: Settings, chunks: list) -> int:
