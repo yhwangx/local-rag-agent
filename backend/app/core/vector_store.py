@@ -255,6 +255,7 @@ def delete_document_chunks(settings: Settings, filename: str) -> int:
 def get_document_list(settings: Settings) -> list[dict]:
     """
     Get a list of unique documents in the vector store with metadata.
+    Counts chunks per source to report accurate chunk_count.
     """
     vector_store = get_vector_store(settings)
     collection = vector_store._collection
@@ -263,10 +264,19 @@ def get_document_list(settings: Settings) -> list[dict]:
     if not results["metadatas"]:
         return []
 
-    seen = {}
+    # Count chunks per source and collect metadata
+    source_stats: dict[str, dict] = {}
     for metadata in results["metadatas"]:
         source = metadata.get("source", "unknown")
-        if source not in seen:
-            seen[source] = metadata
+        if source not in source_stats:
+            source_stats[source] = {"count": 0, "metadata": metadata}
+        source_stats[source]["count"] += 1
 
-    return [{"filename": src, "metadata": meta} for src, meta in seen.items()]
+    return [
+        {
+            "filename": src,
+            "metadata": stats["metadata"],
+            "chunk_count": stats["count"],
+        }
+        for src, stats in source_stats.items()
+    ]

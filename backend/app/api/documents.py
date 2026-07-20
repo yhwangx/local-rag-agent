@@ -262,7 +262,7 @@ async def list_documents(settings: Settings = Depends(get_settings)):
             filename=filename,
             file_type=os.path.splitext(filename)[1].lower(),
             size_bytes=file_size,
-            chunk_count=doc["metadata"].get("chunk_count", 0),
+            chunk_count=doc.get("chunk_count", 0),
             uploaded_at=datetime.fromtimestamp(
                 os.path.getmtime(file_path) if file_path else 0
             ),
