@@ -205,6 +205,7 @@ async def upload_document(
         )
 
         return {
+            "success": True,
             "task_id": task_id,
             "message": f"Processing '{file.filename}' in background",
             "filename": file.filename,
@@ -244,6 +245,8 @@ async def list_documents(settings: Settings = Depends(get_settings)):
 
     doc_dir = settings.documents_dir
     result = []
+    orphan_sources = []  # Track orphaned vector records
+
     for doc in docs:
         filename = doc["filename"]
         file_path = None
@@ -257,6 +260,11 @@ async def list_documents(settings: Settings = Depends(get_settings)):
                     doc_id = f
                     break
 
+        # Skip orphaned records (vector data without a disk file)
+        if file_path is None:
+            orphan_sources.append(filename)
+            continue
+
         result.append(DocumentInfo(
             id=doc_id or filename,
             filename=filename,
@@ -268,6 +276,10 @@ async def list_documents(settings: Settings = Depends(get_settings)):
             ),
         ))
 
+    # Clean up orphaned vector records
+    for source in orphan_sources:
+        delete_document_chunks(settings, source)
+
     return {"documents": result}
 
 
@@ -278,16 +290,25 @@ async def delete_document(
 ):
     """Delete a document and its vector embeddings."""
     file_path = os.path.join(settings.documents_dir, doc_id)
+
+    # Extract original filename from doc_id (format: {uuid}_{filename})
+    parts = doc_id.split("_", 1)
+    original_filename = parts[1] if len(parts) > 1 else doc_id
+
+    # Delete file from disk if it exists
+    file_deleted = False
     if os.path.exists(file_path):
-        parts = doc_id.split("_", 1)
-        original_filename = parts[1] if len(parts) > 1 else doc_id
-
         os.remove(file_path)
-        chunks_deleted = delete_document_chunks(settings, original_filename)
+        file_deleted = True
 
-        return {
-            "success": True,
-            "message": f"Deleted {original_filename} ({chunks_deleted} chunks removed)",
-        }
+    # Always clean up vector store chunks, even if file is missing
+    chunks_deleted = delete_document_chunks(settings, original_filename)
 
-    raise HTTPException(status_code=404, detail="Document not found")
+    if not file_deleted and chunks_deleted == 0:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    return {
+        "success": True,
+        "message": f"Deleted {original_filename} ({chunks_deleted} chunks removed)"
+        + (" (file was already missing from disk)" if not file_deleted else ""),
+    }

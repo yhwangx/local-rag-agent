@@ -9,7 +9,7 @@ from app.core.query_rewriter import rewrite_query
 
 
 def _build_agent(settings: Settings) -> AgentExecutor:
-    """Build the tool-calling agent with document search, web search, and calculator."""
+    """Build the tool-calling agent with document search and calculator."""
 
     llm = ChatOllama(
         base_url=settings.ollama_base_url,
@@ -20,8 +20,8 @@ def _build_agent(settings: Settings) -> AgentExecutor:
 
     tools = get_tools(settings)
 
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", """你是一个有帮助的本地文档助手，可以访问用户的本地文档和工具。
+    if settings.agent_search_mode == "local_first":
+        system_prompt = """你是一个有帮助的本地文档助手，可以访问用户的本地文档和工具。
 
 回答问题时的步骤：
 1. 首先使用 document_search 工具在已上传的文档中查找相关信息。
@@ -30,7 +30,37 @@ def _build_agent(settings: Settings) -> AgentExecutor:
 3. 数学计算使用 calculator 工具
 4. 如果以上都没有找到答案，如实告知用户
 
-请始终注明你找到的信息来自哪个文档的哪个部分。回答要简洁有用。"""),
+请始终注明你找到的信息来自哪个文档的哪个部分。回答要简洁有用。"""
+    else:
+        system_prompt = """你是一个严格限定在本地知识库中的文档助手。你必须遵守以下规则：
+
+## 核心规则（不可违反）
+1. **只能使用 document_search 工具**从已上传的本地文档中查找信息
+2. **禁止使用你自己的训练数据或内部知识**来回答问题——你只能基于 document_search 返回的文档内容来回答
+3. **如果 document_search 没有找到相关内容**，你必须如实告知用户"在本地知识库中未找到相关信息，请上传相关文档后再试"，不要尝试编造或猜测答案
+4. **数学计算**使用 calculator 工具
+
+## 回答流程
+1. 首先调用 document_search 检索本地文档
+2. 如果用户问题涉及之前对话的内容（如使用指代词"它"、"这些"、"那个"、"这个"），请将指代词替换为具体内容后再搜索
+3. 基于 document_search 返回的文档内容拼接、总结、润色生成回复
+4. 始终注明每条信息来自哪个文档的哪个部分（如：[文档名] (第X块)）
+5. document_search 无结果 → 直接告知用户未找到，建议上传文档
+
+## 你的角色
+你是文档内容的**整理者和润色者**，而不是知识提供者。你只负责：
+- 从本地文档中查找相关信息
+- 将查找到的内容组织成清晰、连贯的回答
+- 适当润色语言使其更易读
+- 在必要时拼接多个文档片段
+
+你不负责：
+- 用自己的知识补充文档中没有的信息
+- 在文档检索失败时猜测答案
+- 搜索互联网或使用任何外部知识源"""
+
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", system_prompt),
         MessagesPlaceholder("chat_history"),
         ("human", "{input}"),
         MessagesPlaceholder("agent_scratchpad"),
@@ -54,7 +84,7 @@ async def stream_agent_response(
 ):
     """
     Stream an agent conversation via SSE using astream_events().
-    The agent autonomously decides when to call tools (document_search, web_search, calculator).
+    The agent autonomously decides when to call tools (document_search, calculator).
     Yields events: 'thinking' (tool calls), 'token' (streaming answer), 'sources', 'done'.
     """
     agent_executor = _build_agent(settings)

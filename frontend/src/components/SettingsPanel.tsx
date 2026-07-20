@@ -136,6 +136,49 @@ export function SettingsPanel() {
             </div>
           </fieldset>
 
+          {/* Agent Search Mode */}
+          <fieldset className="space-y-3">
+            <legend className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
+              Agent 搜索模式
+            </legend>
+
+            <div className="space-y-2">
+              <label className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer hover:bg-gray-50 transition-colors ${settings.agent_search_mode === 'local_only' ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200'}`}>
+                <input
+                  type="radio"
+                  name="agent_search_mode"
+                  value="local_only"
+                  checked={settings.agent_search_mode === 'local_only'}
+                  onChange={(e) => setSettings({ ...settings, agent_search_mode: e.target.value })}
+                  className="mt-0.5 accent-indigo-600"
+                />
+                <div>
+                  <div className="text-sm font-medium text-gray-800">仅本地知识库</div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    严格限定在已上传的文档中查找，不访问互联网。LLM 只做润色和拼接，不会用自己的知识编造答案。
+                  </div>
+                </div>
+              </label>
+
+              <label className={`flex items-start gap-3 p-3 rounded-lg border cursor-pointer hover:bg-gray-50 transition-colors ${settings.agent_search_mode === 'local_first' ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200'}`}>
+                <input
+                  type="radio"
+                  name="agent_search_mode"
+                  value="local_first"
+                  checked={settings.agent_search_mode === 'local_first'}
+                  onChange={(e) => setSettings({ ...settings, agent_search_mode: e.target.value })}
+                  className="mt-0.5 accent-indigo-600"
+                />
+                <div>
+                  <div className="text-sm font-medium text-gray-800">本地优先 + 网络回退</div>
+                  <div className="text-xs text-gray-500 mt-0.5">
+                    先搜索本地文档，未找到结果时自动回退到互联网搜索。
+                  </div>
+                </div>
+              </label>
+            </div>
+          </fieldset>
+
           {/* Chunking */}
           <fieldset className="space-y-4">
             <legend className="text-sm font-semibold text-gray-700 uppercase tracking-wide">

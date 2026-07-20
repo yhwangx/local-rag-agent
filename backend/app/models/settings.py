@@ -12,6 +12,7 @@ class AppSettings(BaseModel):
     chunk_overlap: int
     temperature: float
     max_tokens: int
+    agent_search_mode: str = "local_only"
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -22,3 +23,4 @@ class SettingsUpdateRequest(BaseModel):
     chunk_overlap: Optional[int] = None
     temperature: Optional[float] = None
     max_tokens: Optional[int] = None
+    agent_search_mode: Optional[str] = None

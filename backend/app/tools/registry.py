@@ -73,20 +73,28 @@ def _create_web_search_tool() -> BaseTool:
 
 def get_tools(settings: Settings) -> list[BaseTool]:
     """
-    Get all available tools.
+    Get all available tools based on agent_search_mode config.
+
+    - "local_only": Only document_search + calculator (no web_search).
+      The LLM is strictly confined to the local knowledge base.
+    - "local_first": document_search + calculator + web_search as fallback.
     """
-    return [
+    tools = [
         _create_document_search_tool(settings),
         calculator,
-        _create_web_search_tool(),
     ]
 
+    if settings.agent_search_mode == "local_first":
+        tools.append(_create_web_search_tool())
 
-def list_tool_names() -> list[dict]:
+    return tools
+
+
+def list_tool_names(settings: Settings | None = None) -> list[dict]:
     """
-    List all tool names and descriptions.
+    List all tool names and descriptions, filtered by agent_search_mode.
     """
-    return [
+    tools = [
         {
             "name": "document_search",
             "description": "Hybrid search through local documents (semantic + keyword matching)",
@@ -95,8 +103,12 @@ def list_tool_names() -> list[dict]:
             "name": "calculator",
             "description": "Evaluate mathematical expressions (supports +, -, *, /, sqrt, sin, cos, etc.)",
         },
-        {
+    ]
+
+    if settings and settings.agent_search_mode == "local_first":
+        tools.append({
             "name": "web_search",
             "description": "Search the web for information not in local documents",
-        },
-    ]
+        })
+
+    return tools

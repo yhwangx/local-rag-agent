@@ -44,6 +44,7 @@ export interface AppSettings {
   chunk_overlap: number;
   temperature: number;
   max_tokens: number;
+  agent_search_mode: string;
 }
 
 export interface ToolInfo {

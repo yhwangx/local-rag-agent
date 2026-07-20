@@ -7,7 +7,9 @@ class Settings(BaseSettings):
     # Ollama
     ollama_base_url: str = "http://localhost:11434"
     llm_model: str = "qwen2.5:3b"
-    embedding_model: str = "qwen3-embedding:0.6b"
+    embedding_model: str = "qllama/bge-small-zh-v1.5:latest"
+    embedding_provider: str = "ollama"
+    hf_embedding_model: str = "BAAI/bge-small-zh-v1.5"
 
     # Chunking
     chunk_size: int = 1000
@@ -20,6 +22,9 @@ class Settings(BaseSettings):
     # Storage
     chroma_persist_dir: str = "./data/chroma"
     documents_dir: str = "./data/documents"
+
+    # Agent
+    agent_search_mode: str = "local_only"  # "local_only" | "local_first"
 
     # Server
     host: str = "0.0.0.0"

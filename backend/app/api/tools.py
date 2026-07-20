@@ -29,9 +29,9 @@ class SwitchKBRequest(BaseModel):
 
 
 @router.get("/api/tools")
-async def list_tools():
+async def list_tools(settings: Settings = Depends(get_settings)):
     """List all available tools."""
-    return {"tools": list_tool_names()}
+    return {"tools": list_tool_names(settings)}
 
 
 # ── Knowledge Bases ──────────────────────────────────────────────
@@ -107,6 +107,7 @@ async def get_settings(settings: Settings = Depends(get_settings)):
         chunk_overlap=settings.chunk_overlap,
         temperature=settings.temperature,
         max_tokens=settings.max_tokens,
+        agent_search_mode=settings.agent_search_mode,
     )
 
 
@@ -133,6 +134,8 @@ async def update_settings(
         settings.temperature = req.temperature
     if req.max_tokens is not None:
         settings.max_tokens = req.max_tokens
+    if req.agent_search_mode is not None:
+        settings.agent_search_mode = req.agent_search_mode
 
     return AppSettings(
         ollama_base_url=settings.ollama_base_url,
@@ -142,4 +145,5 @@ async def update_settings(
         chunk_overlap=settings.chunk_overlap,
         temperature=settings.temperature,
         max_tokens=settings.max_tokens,
+        agent_search_mode=settings.agent_search_mode,
     )

@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import type { DocumentInfo } from '../types';
-import { listDocuments, deleteDocument as apiDelete, uploadDocument } from '../api/client';
+import { listDocuments, deleteDocument as apiDelete, uploadDocument, getImportTaskStatus } from '../api/client';
 
 export function useDocuments() {
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
@@ -30,7 +30,24 @@ export function useDocuments() {
       setError(null);
       try {
         const result = await uploadDocument(file);
-        if (result.success) {
+        // Async mode: backend returns a task_id, poll until complete then refresh
+        if (result.task_id) {
+          let done = false;
+          while (!done) {
+            await new Promise(resolve => setTimeout(resolve, 800));
+            try {
+              const status = await getImportTaskStatus(result.task_id);
+              if (status.status === 'completed' || status.status === 'error') {
+                done = true;
+              }
+            } catch {
+              // If status endpoint fails, stop polling
+              done = true;
+            }
+          }
+          await refresh();
+        } else if (result.success) {
+          // Sync mode: refresh immediately
           await refresh();
         }
         return result;

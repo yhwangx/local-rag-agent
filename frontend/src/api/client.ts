@@ -2,6 +2,7 @@ const API_BASE = '/api';
 
 export async function uploadDocument(file: File): Promise<{
   success: boolean;
+  task_id?: string;
   message: string;
   document?: import('../types').DocumentInfo;
 }> {
@@ -35,7 +36,10 @@ export async function deleteDocument(docId: string): Promise<{
   const res = await fetch(`${API_BASE}/documents/${encodeURIComponent(docId)}`, {
     method: 'DELETE',
   });
-  if (!res.ok) throw new Error('Failed to delete document');
+  if (!res.ok) {
+    const err = await res.json();
+    throw new Error(err.detail || 'Failed to delete document');
+  }
   return res.json();
 }
 
