@@ -1,33 +1,57 @@
 from langchain_ollama import ChatOllama
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
-from langchain_community.chat_message_histories import ChatMessageHistory
+from langchain_core.messages import SystemMessage, HumanMessage
 from app.config import Settings
 from app.core.vector_store import get_vector_store
+from app.core.chat_store import chat_store
 
 
-# In-memory chat history store
-_store: dict[str, ChatMessageHistory] = {}
+async def _get_chat_messages(conversation_id: str) -> list:
+    """Get the last N messages as LangChain message objects from persistent store."""
+    rows = await chat_store.get_messages(conversation_id, limit=100)
+    messages = []
+    for r in rows:
+        if r["role"] == "user":
+            messages.append(HumanMessage(content=r["content"]))
+        else:
+            messages.append(SystemMessage(content=r["content"]))
+            # Actually for AI messages: we only need user and human for context;
+            # the history is stored as [user, assistant, user, assistant, ...]
+    return messages
 
 
-def _get_chat_history(conversation_id: str) -> ChatMessageHistory:
-    if conversation_id not in _store:
-        _store[conversation_id] = ChatMessageHistory()
-    return _store[conversation_id]
-
-
-def get_chat_history(conversation_id: str) -> list:
+async def get_chat_history(conversation_id: str) -> list:
     """Get chat message history for a conversation."""
-    history = _get_chat_history(conversation_id)
+    rows = await chat_store.get_messages(conversation_id, limit=100)
     return [
-        {"role": msg.type, "content": msg.content}
-        for msg in history.messages
+        {
+            "role": msg["role"],
+            "content": msg["content"],
+            "sources": msg["sources"],
+            "tool_calls": msg.get("tool_calls"),
+            "created_at": msg["created_at"],
+        }
+        for msg in rows
     ]
 
 
-def clear_chat_history(conversation_id: str):
+async def clear_chat_history(conversation_id: str):
     """Clear chat message history for a conversation."""
-    if conversation_id in _store:
-        del _store[conversation_id]
+    await chat_store.clear_messages(conversation_id)
+
+
+async def get_conversations() -> list[dict]:
+    """List all conversations."""
+    return await chat_store.get_conversations()
+
+
+async def create_conversation(title: str = "New Chat") -> str:
+    """Create a new conversation."""
+    return await chat_store.create_conversation(title)
+
+
+async def delete_conversation(conversation_id: str) -> bool:
+    """Delete a conversation."""
+    return await chat_store.delete_conversation(conversation_id)
 
 
 async def stream_rag_response(
@@ -45,9 +69,15 @@ async def stream_rag_response(
         num_predict=settings.max_tokens,
     )
 
-    chat_history = _get_chat_history(conversation_id)
+    # 1. Auto-title conversation from first message
+    existing_msgs = await chat_store.get_messages(conversation_id, limit=1)
+    if not existing_msgs:
+        await chat_store.auto_title(conversation_id, query)
 
-    # 1. Retrieve relevant document chunks
+    # 2. Save user message
+    await chat_store.add_message(conversation_id, "user", query)
+
+    # 3. Retrieve relevant document chunks
     vector_store = get_vector_store(settings)
     retriever = vector_store.as_retriever(
         search_type="mmr",
@@ -55,7 +85,7 @@ async def stream_rag_response(
     )
     docs = retriever.invoke(query)
 
-    # 2. Send sources to frontend
+    # 4. Send sources to frontend
     sources = [
         {
             "source": doc.metadata.get("source", "unknown"),
@@ -66,7 +96,7 @@ async def stream_rag_response(
     ]
     yield f"data: {_sse_event('sources', sources)}\n\n"
 
-    # 3. Build context
+    # 5. Build context
     if docs:
         context = "\n\n---\n\n".join([
             f"[Source: {d.metadata.get('source', 'unknown')}]\n{d.page_content}"
@@ -75,7 +105,7 @@ async def stream_rag_response(
     else:
         context = "在知识库中未找到相关文档。"
 
-    # 4. Build messages using LangChain message objects
+    # 6. Build messages using persistent chat history
     messages = [
         SystemMessage(content=f"""你是一个有帮助的 AI 助手，可以访问本地文档。
 请使用以下检索到的上下文来回答用户的问题。
@@ -88,14 +118,17 @@ async def stream_rag_response(
 ---"""),
     ]
 
-    # Chat history (last 3 exchanges)
-    for msg in chat_history.messages[-6:]:
-        messages.append(msg)
+    # Chat history (last 3 exchanges, i.e., last 6 messages)
+    history_rows = await chat_store.get_messages(conversation_id, limit=100)
+    recent_history = history_rows[-6:-1]  # exclude the just-saved user message
+    for r in recent_history:
+        role_class = HumanMessage if r["role"] == "user" else SystemMessage
+        messages.append(role_class(content=r["content"]))
 
     # Current query
     messages.append(HumanMessage(content=query))
 
-    # 5. Stream the LLM response
+    # 7. Stream the LLM response
     full_response = ""
     async for chunk in llm.astream(messages):
         content = chunk.content if hasattr(chunk, 'content') else str(chunk)
@@ -105,9 +138,13 @@ async def stream_rag_response(
 
     yield f"data: {_sse_event('done', {})}\n\n"
 
-    # 6. Save to chat history
-    chat_history.add_user_message(query)
-    chat_history.add_ai_message(full_response)
+    # 8. Save assistant response to persistent store
+    await chat_store.add_message(
+        conversation_id,
+        "assistant",
+        full_response,
+        sources=sources,
+    )
 
 
 def _sse_event(event_type: str, data) -> str:

@@ -1,11 +1,15 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from app.config import get_settings, Settings
 from app.models.chat import ChatSendRequest
+from app.core.agent import stream_agent_response
 from app.core.rag_chain import (
     stream_rag_response,
     get_chat_history,
     clear_chat_history,
+    get_conversations,
+    create_conversation,
+    delete_conversation,
 )
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -15,15 +19,24 @@ router = APIRouter(prefix="/api/chat", tags=["chat"])
 async def send_message(
     req: ChatSendRequest,
     settings: Settings = Depends(get_settings),
+    mode: str = Query(default="agent", description="agent | rag"),
 ):
     """
-    Send a chat message and get a streaming RAG response via SSE.
-    Documents are retrieved from the knowledge base and used as context.
+    Send a chat message and get a streaming response via SSE.
+
+    - **agent** mode (default): The LLM autonomously decides when to search
+      documents, use the calculator, or search the web via tool calling.
+    - **rag** mode: Simple retrieve-then-answer pipeline.
     """
     conversation_id = req.conversation_id or "default"
 
+    if mode == "rag":
+        stream_fn = stream_rag_response
+    else:
+        stream_fn = stream_agent_response
+
     async def event_generator():
-        async for sse in stream_rag_response(settings, req.message, conversation_id):
+        async for sse in stream_fn(settings, req.message, conversation_id):
             yield sse
 
     return StreamingResponse(
@@ -37,21 +50,42 @@ async def send_message(
     )
 
 
+# ── Conversation management ──────────────────────────────────────
+
+
+@router.get("/conversations")
+async def list_conversations():
+    """List all saved conversations."""
+    conversations = await get_conversations()
+    return {"conversations": conversations}
+
+
+@router.post("/conversations")
+async def new_conversation(title: str = "New Chat"):
+    """Create a new conversation."""
+    conv_id = await create_conversation(title)
+    return {"conversation_id": conv_id, "title": title}
+
+
+@router.delete("/conversations/{conversation_id}")
+async def remove_conversation(conversation_id: str):
+    """Delete a conversation and its messages."""
+    ok = await delete_conversation(conversation_id)
+    return {"success": ok, "conversation_id": conversation_id}
+
+
 @router.get("/history")
 async def get_history(conversation_id: str = "default"):
-    """Get chat message history."""
-    history = get_chat_history(conversation_id)
+    """Get chat message history for a conversation."""
+    history = await get_chat_history(conversation_id)
     return {
         "conversation_id": conversation_id,
-        "messages": [
-            {"role": msg["role"], "content": msg["content"]}
-            for msg in history
-        ],
+        "messages": history,
     }
 
 
 @router.delete("/history")
 async def delete_history(conversation_id: str = "default"):
-    """Clear chat message history."""
-    clear_chat_history(conversation_id)
+    """Clear chat message history for a conversation."""
+    await clear_chat_history(conversation_id)
     return {"success": True, "message": f"Cleared history for conversation: {conversation_id}"}
