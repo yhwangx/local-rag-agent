@@ -66,22 +66,9 @@ export async function updateSettings(
 }
 
 export async function importFromDirectory(path: string): Promise<{
-  success: boolean;
+  task_id: string;
   message: string;
-  source_dir?: string;
-  total_found?: number;
-  imported: Array<{
-    filename: string;
-    relative_path: string;
-    chunks: number;
-    status: string;
-  }>;
-  errors: Array<{
-    filename: string;
-    relative_path: string;
-    error: string;
-    status: string;
-  }>;
+  files_found: number;
 }> {
   const res = await fetch(`${API_BASE}/documents/import-dir`, {
     method: 'POST',
@@ -92,6 +79,19 @@ export async function importFromDirectory(path: string): Promise<{
     const err = await res.json();
     throw new Error(err.detail || 'Import failed');
   }
+  return res.json();
+}
+
+export async function getImportTaskStatus(taskId: string): Promise<{
+  task_id: string;
+  status: string;
+  progress: number;
+  filename: string;
+  chunk_count?: number;
+  error?: string;
+}> {
+  const res = await fetch(`${API_BASE}/documents/status/${taskId}`);
+  if (!res.ok) throw new Error('Failed to get task status');
   return res.json();
 }
 

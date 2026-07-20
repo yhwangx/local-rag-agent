@@ -2,7 +2,7 @@ import { useRef, useState, useCallback } from 'react';
 import { useDocuments } from '../hooks/useDocuments';
 import { Upload, FileText, Trash2, Loader2, AlertCircle, FolderOpen, CheckCircle2 } from 'lucide-react';
 import type { DocumentInfo } from '../types';
-import { importFromDirectory } from '../api/client';
+import { importFromDirectory, getImportTaskStatus } from '../api/client';
 
 export function DocumentPanel() {
   const { documents, loading, error, upload, remove, refresh } = useDocuments();
@@ -14,6 +14,8 @@ export function DocumentPanel() {
   const [showDirInput, setShowDirInput] = useState(false);
   const [dirPath, setDirPath] = useState('');
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState(0);
+  const [importStatus, setImportStatus] = useState('');
   const [importResult, setImportResult] = useState<{
     message: string;
     imported: Array<{ filename: string; relative_path: string; chunks: number; status: string }>;
@@ -48,9 +50,59 @@ export function DocumentPanel() {
     if (!dirPath.trim()) return;
     setImporting(true);
     setImportResult(null);
+    setImportProgress(0);
+    setImportStatus('正在提交导入任务...');
+
     try {
+      // Step 1: Submit the import task (returns immediately with task_id)
       const result = await importFromDirectory(dirPath.trim());
-      setImportResult(result);
+
+      if (!result.task_id) {
+        // No task_id means nothing to import or immediate response
+        setImportResult({
+          message: result.message || '导入完成',
+          imported: [],
+          errors: [],
+        });
+        await refresh();
+        return;
+      }
+
+      // Step 2: Poll for progress
+      let done = false;
+      while (!done) {
+        await new Promise(resolve => setTimeout(resolve, 800)); // Poll every 800ms
+        const status = await getImportTaskStatus(result.task_id);
+
+        setImportProgress(status.progress);
+        setImportStatus(status.status === 'completed'
+          ? '导入完成！'
+          : status.status === 'error'
+            ? `导入出错: ${status.error || '未知错误'}`
+            : `正在处理文档 (${status.progress}%)...`);
+
+        if (status.status === 'completed') {
+          setImportResult({
+            message: `成功导入 ${status.filename}${status.chunk_count ? ` (${status.chunk_count} 个分块)` : ''}`,
+            imported: [{
+              filename: status.filename,
+              relative_path: '',
+              chunks: status.chunk_count || 0,
+              status: 'ok',
+            }],
+            errors: [],
+          });
+          done = true;
+        } else if (status.status === 'error') {
+          setImportResult({
+            message: status.error || '导入失败',
+            imported: [],
+            errors: [],
+          });
+          done = true;
+        }
+      }
+
       await refresh();
     } catch (err) {
       setImportResult({
@@ -60,6 +112,7 @@ export function DocumentPanel() {
       });
     } finally {
       setImporting(false);
+      setImportProgress(0);
     }
   }, [dirPath, refresh]);
 
@@ -102,7 +155,7 @@ export function DocumentPanel() {
           ref={fileInputRef}
           type="file"
           className="hidden"
-          accept=".pdf,.txt,.md,.csv,.docx"
+          accept=".pdf,.txt,.md,.csv,.docx,.pptx,.epub,.html,.htm"
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) handleFile(file);
@@ -120,7 +173,7 @@ export function DocumentPanel() {
               拖放文件到此处或点击上传
             </span>
             <span className="text-xs text-gray-400">
-              支持 PDF、TXT、MD、CSV、DOCX 格式
+              支持 PDF、TXT、MD、CSV、DOCX、PPTX、EPUB、HTML 格式
             </span>
           </div>
         )}
@@ -155,6 +208,7 @@ export function DocumentPanel() {
                 className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg
                            focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
                 onKeyDown={(e) => { if (e.key === 'Enter') handleImportDir(); }}
+                disabled={importing}
               />
               <button
                 onClick={handleImportDir}
@@ -171,13 +225,31 @@ export function DocumentPanel() {
               </button>
             </div>
 
+            {/* Import progress */}
+            {importing && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sm text-indigo-600">
+                  <Loader2 size={16} className="animate-spin" />
+                  <span>{importStatus}</span>
+                </div>
+                {importProgress > 0 && (
+                  <div className="w-full bg-gray-200 rounded-full h-2">
+                    <div
+                      className="bg-indigo-600 h-2 rounded-full transition-all duration-300"
+                      style={{ width: `${importProgress}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Import result */}
-            {importResult && (
+            {importResult && !importing && (
               <div className="space-y-2 text-xs">
-                <p className={`font-medium ${importResult.errors.length > 0 ? 'text-amber-700' : 'text-green-700'}`}>
+                <p className={`font-medium ${importResult.errors?.length > 0 ? 'text-amber-700' : 'text-green-700'}`}>
                   {importResult.message}
                 </p>
-                {importResult.imported.length > 0 && (
+                {importResult.imported?.length > 0 && (
                   <div className="max-h-32 overflow-y-auto space-y-1">
                     {importResult.imported.map((item, i) => (
                       <div key={i} className="flex items-center gap-2 text-green-700 bg-green-50 rounded px-2 py-1">
@@ -188,7 +260,7 @@ export function DocumentPanel() {
                     ))}
                   </div>
                 )}
-                {importResult.errors.map((err, i) => (
+                {importResult.errors?.map((err, i) => (
                   <div key={i} className="text-red-600 bg-red-50 rounded px-2 py-1">
                     <span className="font-medium">{err.filename}</span>: {err.error}
                   </div>

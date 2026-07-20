@@ -1,6 +1,5 @@
 import { useRef, useEffect } from 'react';
 import { useChat } from '../hooks/useChat';
-import { useApp } from '../contexts/AppContext';
 import { ChatInput } from './ChatInput';
 import { MessageBubble } from './MessageBubble';
 import { Trash2 } from 'lucide-react';
@@ -15,7 +14,6 @@ export function ChatWindow() {
     stopStreaming,
     clearMessages,
   } = useChat();
-  const { state } = useApp();
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const activeConv = conversations.find((c) => c.id === activeConversationId);
