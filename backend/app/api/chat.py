@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, PlainTextResponse
 from app.config import get_settings, Settings
 from app.models.chat import ChatSendRequest
 from app.core.agent import stream_agent_response
@@ -89,3 +89,55 @@ async def delete_history(conversation_id: str = "default"):
     """Clear chat message history for a conversation."""
     await clear_chat_history(conversation_id)
     return {"success": True, "message": f"Cleared history for conversation: {conversation_id}"}
+
+
+# ── Conversation export ───────────────────────────────────────────
+
+
+@router.get("/export")
+async def export_conversation(conversation_id: str = "default", format: str = "markdown"):
+    """
+    Export a conversation as Markdown or plain text.
+    """
+    history = await get_chat_history(conversation_id)
+    conv_info = await get_conversations()
+    title = conversation_id
+    for c in conv_info:
+        if c["id"] == conversation_id:
+            title = c.get("title", conversation_id)
+            break
+
+    if format == "markdown":
+        lines = [f"# {title}", "", f"*Exported from Local RAG Agent*", "", "---", ""]
+        for msg in history:
+            role_emoji = "🧑" if msg["role"] == "user" else "🤖"
+            lines.append(f"### {role_emoji} {msg['role'].title()}")
+            lines.append("")
+            lines.append(msg["content"])
+            lines.append("")
+            if msg.get("sources"):
+                lines.append("*Sources:*")
+                for s in msg["sources"]:
+                    lines.append(f"- {s.get('tool', 'document')}: {s.get('preview', '')[:200]}")
+                lines.append("")
+            lines.append("---")
+            lines.append("")
+
+        md_content = "\n".join(lines)
+        return PlainTextResponse(
+            md_content,
+            media_type="text/markdown",
+            headers={"Content-Disposition": f'attachment; filename="{title}.md"'},
+        )
+    else:
+        # Plain text export
+        lines = [f"=== {title} ===", ""]
+        for msg in history:
+            lines.append(f"[{msg['role'].upper()}]")
+            lines.append(msg["content"])
+            lines.append("")
+        return PlainTextResponse(
+            "\n".join(lines),
+            media_type="text/plain",
+            headers={"Content-Disposition": f'attachment; filename="{title}.txt"'},
+        )
