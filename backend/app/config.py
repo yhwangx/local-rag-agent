@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     # Agent
     agent_search_mode: str = "local_only"  # "local_only" | "local_first"
 
+    # Reranker
+    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+
     # Server
     host: str = "0.0.0.0"
     port: int = 8000
