@@ -35,14 +35,11 @@ async def _process_document(
         _task_store[task_id]["progress"] = 30
         chunks = load_and_chunk_file(file_path, filename, settings)
 
-        # Embedding + storing (slow: ~90% of work)
+        # Embedding + storing (batch for performance)
         _task_store[task_id]["progress"] = 50
         total = len(chunks)
-        for i, chunk in enumerate(chunks):
-            add_documents(settings, [chunk])
-            progress = 50 + int((i + 1) / total * 45)
-            _task_store[task_id]["progress"] = min(progress, 95)
-            await asyncio.sleep(0)
+        chunk_count = add_documents(settings, chunks)
+        _task_store[task_id]["progress"] = 90
 
         # Generate document summary
         _task_store[task_id]["progress"] = 95
