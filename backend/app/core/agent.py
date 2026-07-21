@@ -1,15 +1,20 @@
 from langchain_ollama import ChatOllama
 from langchain.agents import create_tool_calling_agent, AgentExecutor
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.messages import HumanMessage, AIMessage
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from app.config import Settings
 from app.tools.registry import get_tools
 from app.core.chat_store import chat_store
 from app.core.query_rewriter import rewrite_query
+from app.core.vector_store import hybrid_search
 
 
-def _build_agent(settings: Settings) -> AgentExecutor:
-    """Build the tool-calling agent with document search and calculator."""
+def _build_agent(settings: Settings, pre_retrieved_context: str = "") -> AgentExecutor:
+    """Build the tool-calling agent with document search and calculator.
+
+    If pre_retrieved_context is provided, it is injected into the system
+    prompt so the LLM can answer even when it forgets to call tools.
+    """
 
     llm = ChatOllama(
         base_url=settings.ollama_base_url,
@@ -20,44 +25,50 @@ def _build_agent(settings: Settings) -> AgentExecutor:
 
     tools = get_tools(settings)
 
-    if settings.agent_search_mode == "local_first":
-        system_prompt = """你是一个有帮助的本地文档助手，可以访问用户的本地文档和工具。
+    # Build the context instruction block
+    if pre_retrieved_context:
+        context_block = f"""
+## ⬇ 预先检索到的本地文档内容（你必须基于以下内容回答）
+以下是从你的本地文档中检索到的相关信息，你必须基于这些内容来回答用户的问题。
+如果用户的问题与这些内容相关，直接引用并回答——不要再去调用 document_search。
+如果用户追问更多细节或以下内容不够完整，你可以调用 document_search 获取补充信息。
 
-回答问题时的步骤：
-1. 首先使用 document_search 工具在已上传的文档中查找相关信息。
-   如果用户的问题涉及之前对话的内容（如使用指代词"它"、"这些"、"那个"），请将指代词替换为具体内容后再搜索。
-2. 如果 document_search 没有返回结果，可以回退使用 web_search 搜索互联网
-3. 数学计算使用 calculator 工具
-4. 如果以上都没有找到答案，如实告知用户
+---
+{pre_retrieved_context}
+---
 
-请始终注明你找到的信息来自哪个文档的哪个部分。回答要简洁有用。"""
+## 你的任务
+基于上述检索到的文档内容回答用户。回答时请：
+- 注明信息来源（如：[文档名] (第X块)）
+- 将内容组织成清晰、有条理的回复
+- 如果检索到的内容不包含答案，如实告知用户
+"""
     else:
-        system_prompt = """你是一个严格限定在本地知识库中的文档助手。你必须遵守以下规则：
+        context_block = """
+## ⬇ 本次未检索到相关文档
+请告知用户"在本地知识库中未找到与此问题相关的文档，请上传相关文档后再试"。
+不要编造答案，不要使用你自己的训练数据。
+"""
+
+    if settings.agent_search_mode == "local_first":
+        system_prompt = f"""你是一个有帮助的本地文档助手。{context_block}
+
+补充规则：
+- 如果以上检索到的文档内容不足以回答用户，可以尝试使用 document_search 进一步查找
+- 如果 document_search 也没有结果，可以回退使用 web_search 搜索互联网
+- 数学计算使用 calculator 工具
+- 始终注明信息来源"""
+    else:
+        system_prompt = f"""你是一个严格限定在本地知识库中的文档助手。{context_block}
 
 ## 核心规则（不可违反）
-1. **只能使用 document_search 工具**从已上传的本地文档中查找信息
-2. **禁止使用你自己的训练数据或内部知识**来回答问题——你只能基于 document_search 返回的文档内容来回答
-3. **如果 document_search 没有找到相关内容**，你必须如实告知用户"在本地知识库中未找到相关信息，请上传相关文档后再试"，不要尝试编造或猜测答案
-4. **数学计算**使用 calculator 工具
-
-## 回答流程
-1. 首先调用 document_search 检索本地文档
-2. 如果用户问题涉及之前对话的内容（如使用指代词"它"、"这些"、"那个"、"这个"），请将指代词替换为具体内容后再搜索
-3. 基于 document_search 返回的文档内容拼接、总结、润色生成回复
-4. 始终注明每条信息来自哪个文档的哪个部分（如：[文档名] (第X块)）
-5. document_search 无结果 → 直接告知用户未找到，建议上传文档
+1. **基于上述检索到的文档内容回答**——不要依赖你自己的训练数据
+2. **如果检索到的内容不包含答案**，告知用户"在本地知识库中未找到相关信息，请上传相关文档后再试"，不要编造
+3. **数学计算**使用 calculator 工具
+4. 你还可以使用 document_search 工具获取更多补充信息
 
 ## 你的角色
-你是文档内容的**整理者和润色者**，而不是知识提供者。你只负责：
-- 从本地文档中查找相关信息
-- 将查找到的内容组织成清晰、连贯的回答
-- 适当润色语言使其更易读
-- 在必要时拼接多个文档片段
-
-你不负责：
-- 用自己的知识补充文档中没有的信息
-- 在文档检索失败时猜测答案
-- 搜索互联网或使用任何外部知识源"""
+你是文档内容的**整理者和润色者**，负责将检索到的文档内容组织成清晰、连贯的回答。"""
 
     prompt = ChatPromptTemplate.from_messages([
         ("system", system_prompt),
@@ -84,10 +95,32 @@ async def stream_agent_response(
 ):
     """
     Stream an agent conversation via SSE using astream_events().
-    The agent autonomously decides when to call tools (document_search, calculator).
+    Pre-retrieves documents and injects them into the system prompt so that
+    even small / weak tool-calling models can produce document-grounded answers.
+
     Yields events: 'thinking' (tool calls), 'token' (streaming answer), 'sources', 'done'.
     """
-    agent_executor = _build_agent(settings)
+    # ── Pre-retrieval: search local documents before the agent runs ──
+    try:
+        pre_docs = hybrid_search(settings, query, k=4)
+    except Exception:
+        pre_docs = []
+
+    pre_retrieved_context = ""
+    if pre_docs:
+        pre_retrieved_context = "\n\n---\n\n".join([
+            "[{} (chunk {})]\n{}".format(
+                d.metadata.get("source", "unknown"),
+                d.metadata.get("chunk_index", "?"),
+                # Escape curly braces to prevent LangChain from treating
+                # code snippets like {base: "/"} as template variables.
+                d.page_content.replace("{", "{{").replace("}", "}}"),
+            )
+            for d in pre_docs
+        ])
+
+    # Build agent with pre-retrieved context
+    agent_executor = _build_agent(settings, pre_retrieved_context)
 
     # Auto-title from first message
     existing_msgs = await chat_store.get_messages(conversation_id, limit=1)
@@ -112,16 +145,29 @@ async def stream_agent_response(
         for r in history_rows[-7:-1]
     ]
     rewritten_query = await rewrite_query(settings, query, history_for_rewrite)
-    if rewritten_query != query:
-        yield f"data: {_sse_event('rewrite', {'original': query, 'rewritten': rewritten_query})}\n\n"
-        # If significantly different, use rewritten query for the agent
-        search_query = rewritten_query
-    else:
-        search_query = query
 
     collected_sources = []
     tool_calls_made = []
     full_response = ""
+
+    # Emit pre-retrieved sources immediately
+    if pre_docs:
+        collected_sources.append({
+            "tool": "document_search",
+            "preview": pre_retrieved_context[:500],
+        })
+        # Emit source info for each pre-retrieved doc
+        source_list = [
+            {
+                "source": d.metadata.get("source", "unknown"),
+                "chunk_index": d.metadata.get("chunk_index", 0),
+                "content_preview": d.page_content[:200] + ("..." if len(d.page_content) > 200 else ""),
+            }
+            for d in pre_docs
+        ]
+        yield f"data: {_sse_event('sources', source_list)}\n\n"
+        status_text = f'已检索到 {len(pre_docs)} 条相关文档'
+        yield f"data: {_sse_event('thinking', {'status': status_text, 'tool': 'document_search', 'input': query[:200]})}\n\n"
 
     # Use astream_events to get fine-grained streaming
     async for event in agent_executor.astream_events(
@@ -135,14 +181,13 @@ async def stream_agent_response(
             tool_name = event.get("name", "unknown")
             tool_input = event.get("data", {}).get("input", "")
             tool_calls_made.append({"tool": tool_name, "input": str(tool_input)[:200]})
-            yield f"data: {_sse_event('thinking', {'status': f'🔍 正在使用 {tool_name} 检索...', 'tool': tool_name, 'input': str(tool_input)[:200]})}\n\n"
+            yield f"data: {_sse_event('thinking', {'status': '🔍 正在使用 {tool_name} 检索...', 'tool': tool_name, 'input': str(tool_input)[:200]})}\n\n"
 
         # Tool call completed — extract sources from document_search
         if event_type == "on_tool_end":
             tool_name = event.get("name", "unknown")
             output = event.get("data", {}).get("output", "")
             if tool_name == "document_search" and output:
-                # Parse document search results to build sources
                 if "[Document" in output:
                     collected_sources.append({
                         "tool": tool_name,
@@ -156,10 +201,6 @@ async def stream_agent_response(
                 content = chunk.content
                 full_response += content
                 yield f"data: {_sse_event('token', content)}\n\n"
-
-    # Send sources if we have any
-    if collected_sources:
-        yield f"data: {_sse_event('sources', collected_sources)}\n\n"
 
     # Done
     yield f"data: {_sse_event('done', {'tool_calls': tool_calls_made})}\n\n"
