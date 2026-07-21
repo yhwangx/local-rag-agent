@@ -1,24 +1,32 @@
 """Cross-Encoder Re-ranker — improve retrieval precision by re-ranking search results."""
-
+import logging
 from typing import Optional
 from langchain_core.documents import Document
 
+logger = logging.getLogger(__name__)
 
 # Lazy-loaded cross-encoder model
 _cross_encoder = None
 
 
-def _get_cross_encoder():
-    """Lazy-load the cross-encoder model."""
+def _get_cross_encoder(model_name: str = "BAAI/bge-reranker-v2-m3"):
+    """
+    Lazy-load the cross-encoder model.
+    Default: BAAI/bge-reranker-v2-m3 (multilingual, excellent Chinese + English).
+    Falls back to ms-marco-MiniLM-L-6-v2 if download fails.
+    """
     global _cross_encoder
     if _cross_encoder is None:
-        from sentence_transformers import CrossEncoder
-        # Use a small multilingual model that works for both Chinese and English
-        _cross_encoder = CrossEncoder(
-            "cross-encoder/ms-marco-MiniLM-L-6-v2",
-            # Note: this model is primarily English. For better Chinese support,
-            # switch to "BAAI/bge-reranker-base" or "BAAI/bge-reranker-v2-m3"
-        )
+        try:
+            from sentence_transformers import CrossEncoder
+            _cross_encoder = CrossEncoder(model_name)
+        except Exception as e:
+            logger.warning(
+                "Failed to load %s: %s. Falling back to ms-marco-MiniLM-L-6-v2",
+                model_name, e,
+            )
+            from sentence_transformers import CrossEncoder
+            _cross_encoder = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
     return _cross_encoder
 
 
@@ -27,6 +35,7 @@ def rerank_documents(
     documents: list[Document],
     top_k: int = 4,
     threshold: Optional[float] = None,
+    model_name: str = "BAAI/bge-reranker-v2-m3",
 ) -> list[Document]:
     """
     Re-rank documents using a cross-encoder model.
@@ -39,6 +48,7 @@ def rerank_documents(
         documents: List of documents to re-rank
         top_k: Number of top documents to return
         threshold: Minimum relevance score (0-1) to include. If None, no filtering.
+        model_name: Cross-encoder model name
 
     Returns:
         Re-ranked list of documents, best first
@@ -47,9 +57,9 @@ def rerank_documents(
         return []
 
     try:
-        model = _get_cross_encoder()
+        model = _get_cross_encoder(model_name)
 
-        # Create query-document pairs
+        # Create query-document pairs (truncate to first 1000 chars)
         pairs = [[query, doc.page_content[:1000]] for doc in documents]
 
         # Get relevance scores
@@ -68,6 +78,6 @@ def rerank_documents(
         # Return top-k
         return [doc for doc, score in scored_docs[:top_k]]
 
-    except Exception:
-        # Fallback: return original documents in order
+    except Exception as e:
+        logger.warning("Re-ranking failed: %s. Returning original order.", e)
         return documents[:top_k]
