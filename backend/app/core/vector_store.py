@@ -114,6 +114,7 @@ def hybrid_search(
     vector_weight: float = 0.5,
     keyword_weight: float = 0.5,
     use_reranker: bool = True,
+    filter_sources: list[str] | None = None,
 ) -> list[Document]:
     """
     Hybrid search combining vector similarity (MMR) and BM25 keyword retrieval
@@ -130,9 +131,13 @@ def hybrid_search(
     vector_store = get_vector_store(settings)
 
     # 1. Vector search (MMR for diversity)
+    search_kwargs = {"k": k * 3, "fetch_k": k * 10}
+    if filter_sources:
+        search_kwargs["filter"] = {"source": {"$in": filter_sources}}
+
     vector_retriever = vector_store.as_retriever(
         search_type="mmr",
-        search_kwargs={"k": k * 3, "fetch_k": k * 10},
+        search_kwargs=search_kwargs,
     )
     vector_docs = vector_retriever.invoke(query)
 
