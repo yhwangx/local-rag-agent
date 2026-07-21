@@ -9,7 +9,7 @@ def _create_document_search_tool(settings: Settings) -> BaseTool:
     from langchain_core.tools import tool
 
     @tool
-    def document_search(query: str) -> str:
+    def document_search(query: str, source: str = "") -> str:
         """
         Search through uploaded local documents for relevant information.
         Uses hybrid search combining semantic (vector) and keyword (BM25) matching.
@@ -17,20 +17,34 @@ def _create_document_search_tool(settings: Settings) -> BaseTool:
 
         Args:
             query: The search query to find relevant document content
+            source: Optional filename to restrict search to a specific document.
+                    Leave empty to search all documents.
 
         Returns:
             Relevant document excerpts with source information.
         """
-        docs = hybrid_search(settings, query, k=4)
+        filter_sources = [source] if source else None
+        docs = hybrid_search(settings, query, k=4, filter_sources=filter_sources)
 
         if not docs:
             return "No relevant documents found."
 
         results = []
         for i, doc in enumerate(docs, 1):
-            source = doc.metadata.get("source", "unknown")
+            src = doc.metadata.get("source", "unknown")
             chunk_idx = doc.metadata.get("chunk_index", "?")
-            results.append(f"[Document {i}: {source} (chunk {chunk_idx})]\n{doc.page_content}\n")
+            # Include section metadata in output for better context
+            section_parts = []
+            for key in ("h1", "h2", "h3", "heading_1", "heading_2", "heading_3"):
+                val = doc.metadata.get(key)
+                if val:
+                    section_parts.append(val)
+            section_str = " > ".join(section_parts) if section_parts else ""
+            header = f"[Document {i}: {src} (chunk {chunk_idx})"
+            if section_str:
+                header += f" | {section_str}"
+            header += "]"
+            results.append(f"{header}\n{doc.page_content}\n")
 
         return "\n---\n".join(results)
 
